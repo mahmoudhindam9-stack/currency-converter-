@@ -1,0 +1,6 @@
+{
+  "name": "محوّل العملات",
+  "description": "تحويل فوري وسريع بين الدولار الأمريكي والجنيه الجنوب سوداني والجنيه المصري في صفحة واحدة بدون تمرير.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
