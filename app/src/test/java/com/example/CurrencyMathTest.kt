@@ -1,16 +1,17 @@
 package com.example
 
 import androidx.compose.ui.text.AnnotatedString
+import com.example.domain.CurrencyCatalog
 import com.example.domain.CurrencyMath
-import com.example.domain.CurrencyType
 import com.example.domain.ThousandSeparatorVisualTransformation
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CurrencyMathTest {
 
     @Test
-    fun sanitizeArabicIndicDigitsAndDecimalSeparator() {
+    fun sanitizeNumericInputHandlesUnicodeDigitsAndSeparators() {
         assertEquals("1234.56", CurrencyMath.sanitizeNumericInput("١٢٣٤٫٥٦"))
         assertEquals("0.75", CurrencyMath.sanitizeNumericInput(".75"))
         assertEquals("5", CurrencyMath.sanitizeNumericInput("05"))
@@ -18,42 +19,57 @@ class CurrencyMathTest {
     }
 
     @Test
-    fun convertFromUsdToSspAndEgp() {
-        val result = CurrencyMath.convertFrom(
-            source = CurrencyType.USD,
+    fun convertAllFromUsdToSspEgpAndEur() {
+        val result = CurrencyMath.convertAll(
+            sourceCode = "USD",
             sourceRawText = "100",
-            egpRateText = "50",
-            sspRateText = "4500"
+            activeCodes = listOf("USD", "SSP", "EGP", "EUR"),
+            ratesPerUsd = mapOf(
+                "USD" to "1",
+                "SSP" to "4500",
+                "EGP" to "50",
+                "EUR" to "0.92"
+            )
         )
-        assertEquals("100", result.usd)
-        assertEquals("450000", result.ssp)
-        assertEquals("5000", result.egp)
+        assertEquals("100", result["USD"])
+        assertEquals("450000", result["SSP"])
+        assertEquals("5000", result["EGP"])
+        assertEquals("92", result["EUR"])
     }
 
     @Test
-    fun convertFromSspToUsdAndEgp() {
-        val result = CurrencyMath.convertFrom(
-            source = CurrencyType.SSP,
-            sourceRawText = "9000",
-            egpRateText = "50",
-            sspRateText = "4500"
+    fun convertAllWithoutUsdBaseWorksViaRelativeRates() {
+        val rates = mapOf("EUR" to "0.9", "EGP" to "45")
+        val result = CurrencyMath.convertAll(
+            sourceCode = "EUR",
+            sourceRawText = "10",
+            activeCodes = listOf("EUR", "EGP"),
+            ratesPerUsd = rates
         )
-        assertEquals("2", result.usd)
-        assertEquals("9000", result.ssp)
-        assertEquals("100", result.egp)
+        assertEquals("10", result["EUR"])
+        assertEquals("500", result["EGP"])
+        assertEquals("50", CurrencyMath.relativeRate("EUR", "EGP", rates))
+        assertEquals("45", CurrencyMath.toUsdRate("EUR", "50", rates))
     }
 
     @Test
-    fun convertFromEgpWhenSspRateMissing() {
-        val result = CurrencyMath.convertFrom(
-            source = CurrencyType.EGP,
+    fun convertAllWhenTargetRateMissingReturnsEmptyForThatCurrency() {
+        val result = CurrencyMath.convertAll(
+            sourceCode = "EGP",
             sourceRawText = "500",
-            egpRateText = "50",
-            sspRateText = ""
+            activeCodes = listOf("USD", "SSP", "EGP"),
+            ratesPerUsd = mapOf("USD" to "1", "EGP" to "50")
         )
-        assertEquals("10", result.usd)
-        assertEquals("", result.ssp)
-        assertEquals("500", result.egp)
+        assertEquals("10", result["USD"])
+        assertEquals("", result["SSP"])
+        assertEquals("500", result["EGP"])
+    }
+
+    @Test
+    fun catalogFiltersOutActiveCurrenciesAndSearches() {
+        val available = CurrencyCatalog.availableToAdd(listOf("USD", "SSP", "EGP"), "euro")
+        assertTrue(available.any { it.code == "EUR" })
+        assertTrue(available.none { it.code == "USD" })
     }
 
     @Test

@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -13,229 +12,61 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Backspace
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.domain.ThousandSeparatorVisualTransformation
-import com.example.ui.RateFetchStatus
+import com.example.domain.CurrencyMath
+import com.example.domain.RateMode
 import com.example.ui.theme.NumericRateStyle
 import com.example.ui.theme.StatusAutoDark
 import com.example.ui.theme.StatusAutoLight
-import com.example.ui.theme.StatusErrorDark
-import com.example.ui.theme.StatusErrorLight
 import com.example.ui.theme.StatusManualDark
 import com.example.ui.theme.StatusManualLight
 
 @Composable
 fun TopRateBar(
-    egpRateText: String,
-    sspRateText: String,
-    egpIsManual: Boolean,
-    rateFetchStatus: RateFetchStatus,
+    baseCode: String,
+    nonBaseCodes: List<String>,
+    modes: Map<String, RateMode>,
+    relativeRates: Map<String, String>,
+    isRefreshing: Boolean,
     hasAnyAmount: Boolean,
     isDarkTheme: Boolean,
-    onEgpRateChanged: (String) -> Unit,
-    onSspRateChanged: (String) -> Unit,
-    onRefreshEgpRate: () -> Unit,
-    onClearAll: () -> Unit,
+    onRatePillClicked: (String) -> Unit,
+    onAddClicked: () -> Unit,
+    onRefreshClicked: () -> Unit,
+    onClearClicked: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val autoColor = if (isDarkTheme) StatusAutoDark else StatusAutoLight
     val manualColor = if (isDarkTheme) StatusManualDark else StatusManualLight
-    val errorColor = if (isDarkTheme) StatusErrorDark else StatusErrorLight
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left/Start in RTL: USD -> EGP (Auto-updated + manually editable)
-            RateInputTile(
-                label = stringResource(R.string.rate_usd_egp_label),
-                badgeText = if (egpIsManual) {
-                    stringResource(R.string.rate_badge_manual)
-                } else {
-                    stringResource(R.string.rate_badge_auto)
-                },
-                badgeColor = if (egpIsManual) manualColor else autoColor,
-                value = egpRateText,
-                onValueChange = onEgpRateChanged,
-                isLoading = rateFetchStatus is RateFetchStatus.Loading,
-                showRefreshAction = true,
-                onRefreshClick = onRefreshEgpRate,
-                testTagInput = "egp_rate_input",
-                modifier = Modifier.weight(1f)
-            )
-
-            // Second card: USD -> SSP (Always manual & saved)
-            RateInputTile(
-                label = stringResource(R.string.rate_usd_ssp_label),
-                badgeText = stringResource(R.string.rate_badge_saved),
-                badgeColor = manualColor,
-                value = sspRateText,
-                onValueChange = onSspRateChanged,
-                isLoading = false,
-                showRefreshAction = false,
-                onRefreshClick = {},
-                testTagInput = "ssp_rate_input",
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Thin compact status strip + Clear All trigger
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val statusText = when (rateFetchStatus) {
-                RateFetchStatus.Loading -> stringResource(R.string.status_updating)
-                is RateFetchStatus.AutoSuccess -> stringResource(
-                    R.string.status_auto_updated,
-                    rateFetchStatus.formattedTime
-                )
-                RateFetchStatus.ManualOverride -> stringResource(R.string.status_manual_override)
-                is RateFetchStatus.Error -> if (rateFetchStatus.hasCachedRate) {
-                    stringResource(R.string.status_offline_fallback)
-                } else {
-                    stringResource(R.string.status_offline_default)
-                }
-                RateFetchStatus.Idle -> stringResource(R.string.rate_prefix) + " EGP / SSP"
-            }
-
-            val dotColor = when (rateFetchStatus) {
-                is RateFetchStatus.AutoSuccess -> autoColor
-                RateFetchStatus.ManualOverride -> manualColor
-                is RateFetchStatus.Error -> errorColor
-                RateFetchStatus.Loading -> MaterialTheme.colorScheme.primary
-                RateFetchStatus.Idle -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            // Clear all button (keeps 48dp touch height without inflating visual height)
-            if (hasAnyAmount) {
-                Row(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onClearAll)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .testTag("clear_all_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Backspace,
-                        contentDescription = stringResource(R.string.action_clear_all_desc),
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.action_clear_all),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RateInputTile(
-    label: String,
-    badgeText: String,
-    badgeColor: Color,
-    value: String,
-    onValueChange: (String) -> Unit,
-    isLoading: Boolean,
-    showRefreshAction: Boolean,
-    onRefreshClick: () -> Unit,
-    testTagInput: String,
-    modifier: Modifier = Modifier
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val visualTransformation = remember { ThousandSeparatorVisualTransformation() }
-
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        animationSpec = tween(180),
-        label = "rate_tile_border"
-    )
-    val bgColor by animateColorAsState(
-        targetValue = if (isFocused) {
-            MaterialTheme.colorScheme.surface
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        animationSpec = tween(180),
-        label = "rate_tile_bg"
-    )
 
     val infiniteTransition = rememberInfiniteTransition(label = "refresh_spin")
     val spinAngle by infiniteTransition.animateFloat(
@@ -248,130 +79,182 @@ private fun RateInputTile(
         label = "refresh_angle"
     )
 
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Minimal top app row: title + Clear / Refresh / Add icon buttons (zero explanatory copy)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (hasAnyAmount) {
+                    IconButton(
+                        onClick = onClearClicked,
+                        modifier = Modifier.testTag("clear_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Backspace,
+                            contentDescription = stringResource(R.string.action_clear),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onRefreshClicked,
+                    enabled = !isRefreshing,
+                    modifier = Modifier.testTag("refresh_rates_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.action_refresh),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(if (isRefreshing) spinAngle else 0f)
+                    )
+                }
+
+                IconButton(
+                    onClick = onAddClicked,
+                    modifier = Modifier.testTag("add_currency_button")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.action_add),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact clickable rate chips for every non-base currency
+        if (nonBaseCodes.size <= 2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                nonBaseCodes.forEach { code ->
+                    val mode = modes[code] ?: RateMode.AUTO
+                    RatePillCard(
+                        baseCode = baseCode,
+                        targetCode = code,
+                        rateText = relativeRates[code].orEmpty(),
+                        mode = mode,
+                        badgeColor = if (mode == RateMode.AUTO) autoColor else manualColor,
+                        onClick = { onRatePillClicked(code) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(end = 4.dp)
+            ) {
+                items(items = nonBaseCodes, key = { it }) { code ->
+                    val mode = modes[code] ?: RateMode.AUTO
+                    RatePillCard(
+                        baseCode = baseCode,
+                        targetCode = code,
+                        rateText = relativeRates[code].orEmpty(),
+                        mode = mode,
+                        badgeColor = if (mode == RateMode.AUTO) autoColor else manualColor,
+                        onClick = { onRatePillClicked(code) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RatePillCard(
+    baseCode: String,
+    targetCode: String,
+    rateText: String,
+    mode: RateMode,
+    badgeColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val displayRate = if (rateText.isNotEmpty()) CurrencyMath.formatWithCommas(rateText) else "—"
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .border(
-                width = if (isFocused) 1.5.dp else 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(16.dp)
-            ),
-        color = bgColor,
-        tonalElevation = if (isFocused) 3.dp else 1.dp,
-        shape = RoundedCornerShape(16.dp)
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag("rate_pill_${targetCode.lowercase()}"),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(14.dp)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Top label + tiny badge
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = label,
+                    text = "$baseCode/$targetCode",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 1
                 )
-                Spacer(modifier = Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(badgeColor.copy(alpha = 0.14f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
                     Text(
-                        text = badgeText,
+                        text = if (mode == RateMode.AUTO) {
+                            stringResource(R.string.badge_auto)
+                        } else {
+                            stringResource(R.string.badge_manual)
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = badgeColor,
                         maxLines = 1
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            // Editable rate field + optional refresh icon button (full 48dp target)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    BasicTextField(
-                        value = value,
-                        onValueChange = onValueChange,
-                        singleLine = true,
-                        visualTransformation = visualTransformation,
-                        textStyle = NumericRateStyle.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Decimal,
-                            imeAction = ImeAction.Done
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .onFocusChanged { isFocused = it.isFocused }
-                            .testTag(testTagInput),
-                        decorationBox = { innerTextField ->
-                            Box(
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (value.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.rate_placeholder_enter),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                innerTextField()
-                            }
-                        }
-                    )
-                }
-
-                if (showRefreshAction) {
-                    IconButton(
-                        onClick = onRefreshClick,
-                        enabled = !isLoading,
-                        modifier = Modifier.testTag("refresh_egp_rate_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.action_refresh_rate),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .rotate(if (isLoading) spinAngle else 0f)
-                        )
-                    }
-                } else {
-                    // Subtle non-intrusive visual hint that SSP rate is always manual
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = null,
-                            tint = badgeColor.copy(alpha = 0.7f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
+            Text(
+                text = displayRate,
+                style = NumericRateStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

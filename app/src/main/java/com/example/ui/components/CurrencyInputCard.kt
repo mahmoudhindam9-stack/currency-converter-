@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -27,8 +26,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,37 +40,41 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.CurrencyInfo
 import com.example.domain.CurrencyMath
-import com.example.domain.CurrencyType
+import com.example.domain.RateMode
 import com.example.domain.ThousandSeparatorVisualTransformation
 import com.example.ui.theme.NumericAmountStyle
+import com.example.ui.theme.StatusAutoDark
+import com.example.ui.theme.StatusAutoLight
+import com.example.ui.theme.StatusManualDark
+import com.example.ui.theme.StatusManualLight
 
 @Composable
 fun CurrencyInputCard(
-    currency: CurrencyType,
-    name: String,
-    code: String,
-    symbol: String,
-    accentColor: Color,
+    info: CurrencyInfo,
+    isBase: Boolean,
+    rateMode: RateMode,
+    relativeRateText: String,
     value: String,
     isActiveSource: Boolean,
-    missingRateHint: String?,
+    canRemove: Boolean,
+    isDarkTheme: Boolean,
     onValueChange: (String) -> Unit,
     onFocused: () -> Unit,
+    onRateBadgeClicked: () -> Unit,
     onCopyClicked: (String) -> Unit,
-    onClearClicked: () -> Unit,
+    onRemoveClicked: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val focusRequester = remember { FocusRequester() }
@@ -79,23 +82,23 @@ fun CurrencyInputCard(
     val visualTransformation = remember { ThousandSeparatorVisualTransformation() }
     val tapSource = remember { MutableInteractionSource() }
 
+    val autoColor = if (isDarkTheme) StatusAutoDark else StatusAutoLight
+    val manualColor = if (isDarkTheme) StatusManualDark else StatusManualLight
+    val accent = info.accentColor
+
     val highlighted = isFocused || isActiveSource
     val borderColor by animateColorAsState(
-        targetValue = if (highlighted) accentColor else MaterialTheme.colorScheme.outlineVariant,
+        targetValue = if (highlighted) accent else MaterialTheme.colorScheme.outlineVariant,
         animationSpec = tween(180),
         label = "currency_card_border"
     )
-    val bgColor by animateColorAsState(
-        targetValue = if (isFocused) {
-            accentColor.copy(alpha = 0.06f)
-        } else {
-            Color.Transparent
-        },
+    val bgTint by animateColorAsState(
+        targetValue = if (isFocused) accent.copy(alpha = 0.06f) else Color.Transparent,
         animationSpec = tween(180),
         label = "currency_card_tint"
     )
 
-    val testTagPrefix = currency.name.lowercase()
+    val tagPrefix = info.code.lowercase()
 
     Surface(
         modifier = modifier
@@ -106,13 +109,10 @@ fun CurrencyInputCard(
                 color = borderColor,
                 shape = RoundedCornerShape(22.dp)
             )
-            .clickable(
-                interactionSource = tapSource,
-                indication = null
-            ) {
+            .clickable(interactionSource = tapSource, indication = null) {
                 focusRequester.requestFocus()
             }
-            .testTag("${testTagPrefix}_card"),
+            .testTag("${tagPrefix}_card"),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = if (isFocused) 4.dp else 1.dp,
         shape = RoundedCornerShape(22.dp)
@@ -120,14 +120,20 @@ fun CurrencyInputCard(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(bgColor)
+                .background(bgTint)
         ) {
-            val isCompact = maxHeight < 126.dp
-            val verticalPad = if (isCompact) 6.dp else 12.dp
+            val isCompact = maxHeight < 118.dp
+            val isSpacious = maxHeight > 220.dp
+            val verticalPad = when {
+                isCompact -> 6.dp
+                isSpacious -> 18.dp
+                else -> 12.dp
+            }
             val displayedLength = CurrencyMath.formatWithCommas(value).length
             val amountFontSize = computeResponsiveFontSize(
                 length = displayedLength,
-                isCompact = isCompact
+                isCompact = isCompact,
+                isSpacious = isSpacious
             )
 
             Column(
@@ -136,7 +142,7 @@ fun CurrencyInputCard(
                     .padding(horizontal = 16.dp, vertical = verticalPad),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Header row: flag badge + Arabic currency label + ISO code pill + action icons
+                // Header row: Badge + Code + Name + Rate pill + Copy / Remove buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -147,164 +153,204 @@ fun CurrencyInputCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        CurrencyFlagBadge(
-                            currency = currency,
-                            size = if (isCompact) 26.dp else 32.dp
+                        CurrencyBadge(
+                            code = info.code,
+                            size = when {
+                                isCompact -> 26.dp
+                                isSpacious -> 38.dp
+                                else -> 32.dp
+                            }
                         )
 
                         Column(verticalArrangement = Arrangement.Center) {
-                            Text(
-                                text = name,
-                                style = if (isCompact) {
-                                    MaterialTheme.typography.titleSmall
-                                } else {
-                                    MaterialTheme.typography.titleMedium
-                                },
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
-                            )
-                        }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = info.code,
+                                    style = if (isCompact) {
+                                        MaterialTheme.typography.titleSmall
+                                    } else {
+                                        MaterialTheme.typography.titleMedium
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
 
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(accentColor.copy(alpha = 0.13f))
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = code,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = accentColor
-                            )
+                                if (isBase) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(accent.copy(alpha = 0.14f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.badge_base),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accent,
+                                            maxLines = 1
+                                        )
+                                    }
+                                } else {
+                                    val pillColor = if (rateMode == RateMode.AUTO) autoColor else manualColor
+                                    val rateLabel = buildString {
+                                        append(
+                                            if (rateMode == RateMode.AUTO) {
+                                                stringResource(R.string.badge_auto)
+                                            } else {
+                                                stringResource(R.string.badge_manual)
+                                            }
+                                        )
+                                        if (relativeRateText.isNotEmpty()) {
+                                            append(" · ")
+                                            append(CurrencyMath.formatWithCommas(relativeRateText))
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(pillColor.copy(alpha = 0.14f))
+                                            .clickable(onClick = onRateBadgeClicked)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            .testTag("${tagPrefix}_rate_badge"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = rateLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = pillColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!isCompact) {
+                                Text(
+                                    text = info.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
-                    // Trailing actions (Copy when non-empty; Clear when active & non-empty)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (value.isNotEmpty()) {
                             IconButton(
                                 onClick = { onCopyClicked(value) },
-                                modifier = Modifier.testTag("${testTagPrefix}_copy_button")
+                                modifier = Modifier.testTag("${tagPrefix}_copy_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = stringResource(R.string.action_copy_amount),
+                                    contentDescription = stringResource(R.string.action_copy),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
-                        if (value.isNotEmpty() && isActiveSource) {
+
+                        if (canRemove) {
                             IconButton(
-                                onClick = onClearClicked,
-                                modifier = Modifier.testTag("${testTagPrefix}_clear_button")
+                                onClick = onRemoveClicked,
+                                modifier = Modifier.testTag("${tagPrefix}_remove_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.action_clear_field),
-                                    tint = accentColor,
-                                    modifier = Modifier.size(20.dp)
+                                    contentDescription = stringResource(R.string.action_remove),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // Giant full-width numeric input field (LTR so digits and decimals read naturally)
-                Box(
+                // Giant full-width numeric input field
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    contentAlignment = Alignment.CenterStart
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            BasicTextField(
-                                value = value,
-                                onValueChange = onValueChange,
-                                singleLine = true,
-                                visualTransformation = visualTransformation,
-                                textStyle = NumericAmountStyle.copy(
-                                    fontSize = amountFontSize,
-                                    lineHeight = (amountFontSize.value + 6f).sp,
-                                    color = if (value.isEmpty()) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    textAlign = TextAlign.Start
-                                ),
-                                cursorBrush = SolidColor(accentColor),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Decimal,
-                                    imeAction = ImeAction.Done
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(focusRequester)
-                                    .onFocusChanged { state ->
-                                        isFocused = state.isFocused
-                                        if (state.isFocused) {
-                                            onFocused()
-                                        }
-                                    }
-                                    .testTag("${testTagPrefix}_amount_input"),
-                                decorationBox = { innerTextField ->
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentAlignment = Alignment.CenterStart
-                                    ) {
-                                        if (value.isEmpty()) {
-                                            Text(
-                                                text = stringResource(R.string.zero_placeholder),
-                                                style = NumericAmountStyle.copy(
-                                                    fontSize = amountFontSize,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-                                                ),
-                                                maxLines = 1
-                                            )
-                                        }
-                                        innerTextField()
-                                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        singleLine = true,
+                        visualTransformation = visualTransformation,
+                        textStyle = NumericAmountStyle.copy(
+                            fontSize = amountFontSize,
+                            lineHeight = (amountFontSize.value + 6f).sp,
+                            color = if (value.isEmpty()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            textAlign = TextAlign.Start
+                        ),
+                        cursorBrush = SolidColor(accent),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Done
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester)
+                            .onFocusChanged { state ->
+                                isFocused = state.isFocused
+                                if (state.isFocused) onFocused()
+                            }
+                            .testTag("${tagPrefix}_amount_input"),
+                        decorationBox = { innerTextField ->
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (value.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.zero_placeholder),
+                                        style = NumericAmountStyle.copy(
+                                            fontSize = amountFontSize,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+                                        ),
+                                        maxLines = 1
+                                    )
                                 }
-                            )
-
-                            if (!isCompact) {
-                                Text(
-                                    text = symbol,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = accentColor.copy(alpha = 0.72f),
-                                    maxLines = 1
-                                )
+                                innerTextField()
                             }
                         }
-                    }
-                }
-
-                // Helpful inline caption only when required rate hasn't been entered yet
-                if (!missingRateHint.isNullOrEmpty() && !isCompact) {
-                    Text(
-                        text = missingRateHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 1
                     )
-                } else {
-                    Spacer(modifier = Modifier.size(0.dp))
+
+                    if (!isCompact) {
+                        Text(
+                            text = info.symbol,
+                            style = if (isSpacious) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.titleMedium
+                            },
+                            color = accent.copy(alpha = 0.72f),
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private fun computeResponsiveFontSize(length: Int, isCompact: Boolean): TextUnit {
-    val base = if (isCompact) 30f else 44f
+private fun computeResponsiveFontSize(length: Int, isCompact: Boolean, isSpacious: Boolean): TextUnit {
+    val base = when {
+        isCompact -> 30f
+        isSpacious -> 54f
+        else -> 44f
+    }
     return when {
         length <= 7 -> base.sp
         length <= 9 -> (base * 0.86f).sp

@@ -5,232 +5,370 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ExchangeRateRepository
 import com.example.data.RatePreferencesRepository
+import com.example.domain.CurrencyCatalog
 import com.example.domain.CurrencyMath
-import com.example.domain.CurrencyType
+import com.example.domain.RateMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
-sealed interface RateFetchStatus {
-    data object Idle : RateFetchStatus
-    data object Loading : RateFetchStatus
-    data class AutoSuccess(val formattedTime: String) : RateFetchStatus
-    data object ManualOverride : RateFetchStatus
-    data class Error(val hasCachedRate: Boolean) : RateFetchStatus
-}
 
 data class ConverterUiState(
-    val egpRateText: String = "",
-    val sspRateText: String = "",
-    val egpIsManual: Boolean = false,
-    val rateFetchStatus: RateFetchStatus = RateFetchStatus.Idle,
-    val usdText: String = "",
-    val sspText: String = "",
-    val egpText: String = "",
-    val activeCurrency: CurrencyType? = null
+    val activeCodes: List<String> = CurrencyCatalog.DEFAULT_ACTIVE_CODES,
+    val amounts: Map<String, String> = emptyMap(),
+    val modes: Map<String, RateMode> = mapOf(
+        "USD" to RateMode.AUTO,
+        "SSP" to RateMode.MANUAL,
+        "EGP" to RateMode.AUTO
+    ),
+    val manualRatesPerUsd: Map<String, String> = emptyMap(),
+    val liveRatesPerUsd: Map<String, String> = mapOf("USD" to "1"),
+    val isRefreshing: Boolean = false,
+    val lastFetchFailed: Boolean = false,
+    val activeSourceCode: String? = null,
+    val showAddDialog: Boolean = false,
+    val editingRateCode: String? = null
 ) {
+    val baseCode: String
+        get() = if ("USD" in activeCodes) "USD" else activeCodes.firstOrNull() ?: "USD"
+
+    val nonBaseCodes: List<String>
+        get() = activeCodes.filter { it != baseCode }
+
+    val canRemoveCurrency: Boolean
+        get() = activeCodes.size > 2
+
     val hasAnyAmount: Boolean
-        get() = usdText.isNotEmpty() || sspText.isNotEmpty() || egpText.isNotEmpty()
+        get() = amounts.values.any { it.isNotEmpty() }
 
-    val hasValidSspRate: Boolean
-        get() = CurrencyMath.parsePositiveDecimal(sspRateText) != null
+    val effectiveRatesPerUsd: Map<String, String>
+        get() {
+            val map = LinkedHashMap<String, String>(activeCodes.size + 1)
+            map["USD"] = "1"
+            for (code in activeCodes) {
+                if (code == "USD") continue
+                val mode = modes[code] ?: RateMode.AUTO
+                val rate = if (mode == RateMode.MANUAL) {
+                    manualRatesPerUsd[code].orEmpty()
+                } else {
+                    liveRatesPerUsd[code].orEmpty()
+                }
+                if (rate.isNotEmpty()) {
+                    map[code] = rate
+                }
+            }
+            return map
+        }
 
-    val hasValidEgpRate: Boolean
-        get() = CurrencyMath.parsePositiveDecimal(egpRateText) != null
+    fun modeFor(code: String): RateMode = modes[code] ?: RateMode.AUTO
+
+    fun displayRelativeRate(code: String): String {
+        if (code == baseCode) return "1"
+        return CurrencyMath.relativeRate(baseCode, code, effectiveRatesPerUsd)
+    }
+
+    fun liveRelativeRate(code: String): String {
+        if (code == baseCode) return "1"
+        val baseRate = if (baseCode == "USD") "1" else effectiveRatesPerUsd[baseCode].orEmpty()
+        val combined = HashMap<String, String>(liveRatesPerUsd)
+        if (baseRate.isNotEmpty()) combined[baseCode] = baseRate
+        return CurrencyMath.relativeRate(baseCode, code, combined)
+    }
 }
+
+data class RemovedCurrencySnapshot(
+    val code: String,
+    val index: Int
+)
 
 class ConverterViewModel(
     private val rateRepository: ExchangeRateRepository,
-    private val prefsRepository: RatePreferencesRepository
+    private val prefsRepository: RatePreferencesRepository,
+    private val onDataSynced: () -> Unit = {}
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ConverterUiState())
     val uiState: StateFlow<ConverterUiState> = _uiState.asStateFlow()
 
+    private var lastRemoved: RemovedCurrencySnapshot? = null
+
     init {
-        loadSavedAndRefresh()
+        loadSavedAndRefresh(fetchLive = true)
     }
 
-    private fun loadSavedAndRefresh() {
+    fun syncFromStorage() {
+        loadSavedAndRefresh(fetchLive = false)
+    }
+
+    private fun loadSavedAndRefresh(fetchLive: Boolean) {
         viewModelScope.launch {
-            val saved = prefsRepository.loadSavedRates()
-            val initialStatus = when {
-                saved.egpIsManual -> RateFetchStatus.ManualOverride
-                saved.egpLastUpdatedEpochMs > 0L -> RateFetchStatus.AutoSuccess(
-                    formatTimestamp(saved.egpLastUpdatedEpochMs)
-                )
-                else -> RateFetchStatus.Idle
-            }
+            val saved = prefsRepository.loadState()
+            val liveMap = HashMap<String, String>(saved.cachedLiveRatesPerUsd)
+            liveMap["USD"] = "1"
 
-            _uiState.update {
-                it.copy(
-                    egpRateText = saved.egpRateText,
-                    sspRateText = saved.sspRateText,
-                    egpIsManual = saved.egpIsManual,
-                    rateFetchStatus = initialStatus
-                )
-            }
-
-            // Always auto-fetch live USD -> EGP on launch unless the user manually overrode it
-            if (!saved.egpIsManual) {
-                fetchLiveEgpRate(forceSwitchToAuto = true)
-            }
-        }
-    }
-
-    fun onRefreshEgpRateClicked() {
-        fetchLiveEgpRate(forceSwitchToAuto = true)
-    }
-
-    private fun fetchLiveEgpRate(forceSwitchToAuto: Boolean) {
-        if (_uiState.value.rateFetchStatus is RateFetchStatus.Loading) return
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(rateFetchStatus = RateFetchStatus.Loading) }
-
-            val result = rateRepository.fetchUsdToEgpRate()
-            result.onSuccess { fetched ->
-                val isManual = if (forceSwitchToAuto) false else _uiState.value.egpIsManual
-                prefsRepository.saveEgpRate(
-                    rateText = fetched.rateText,
-                    isManual = isManual,
-                    updatedEpochMs = fetched.fetchedAtEpochMs
-                )
-                _uiState.update { current ->
-                    val updated = current.copy(
-                        egpRateText = fetched.rateText,
-                        egpIsManual = isManual,
-                        rateFetchStatus = RateFetchStatus.AutoSuccess(
-                            formatTimestamp(fetched.fetchedAtEpochMs)
-                        )
-                    )
-                    recalculateFromActive(updated)
-                }
-            }.onFailure {
-                _uiState.update { current ->
+            _uiState.update { current ->
+                recalculateFromActive(
                     current.copy(
-                        rateFetchStatus = RateFetchStatus.Error(
-                            hasCachedRate = CurrencyMath.parsePositiveDecimal(current.egpRateText) != null
-                        )
+                        activeCodes = saved.activeCodes,
+                        manualRatesPerUsd = saved.manualRatesPerUsd,
+                        modes = saved.modes,
+                        liveRatesPerUsd = liveMap,
+                        amounts = saved.amounts,
+                        activeSourceCode = saved.activeSourceCode
                     )
+                )
+            }
+
+            if (fetchLive) {
+                fetchLiveRates()
+            }
+        }
+    }
+
+    fun onRefreshRatesClicked() {
+        fetchLiveRates()
+    }
+
+    private fun fetchLiveRates() {
+        if (_uiState.value.isRefreshing) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true, lastFetchFailed = false) }
+            val result = rateRepository.fetchAllUsdRates()
+            result.onSuccess { fetched ->
+                prefsRepository.saveLiveRatesCache(fetched.ratesPerUsd, fetched.fetchedAtEpochMs)
+                var latest: ConverterUiState? = null
+                _uiState.update { current ->
+                    recalculateFromActive(
+                        current.copy(
+                            liveRatesPerUsd = fetched.ratesPerUsd,
+                            isRefreshing = false,
+                            lastFetchFailed = false
+                        )
+                    ).also { latest = it }
+                }
+                latest?.let { prefsRepository.saveAmounts(it.amounts, it.activeSourceCode) }
+                onDataSynced()
+            }.onFailure {
+                _uiState.update {
+                    it.copy(isRefreshing = false, lastFetchFailed = true)
                 }
             }
         }
     }
 
-    fun onEgpRateChanged(raw: String) {
-        val sanitized = CurrencyMath.sanitizeNumericInput(raw, maxFractionDigits = 4)
-        val nowMs = System.currentTimeMillis()
-        _uiState.update { current ->
-            val updated = current.copy(
-                egpRateText = sanitized,
-                egpIsManual = true,
-                rateFetchStatus = RateFetchStatus.ManualOverride
-            )
-            recalculateFromActive(updated)
-        }
-        viewModelScope.launch {
-            prefsRepository.saveEgpRate(
-                rateText = sanitized,
-                isManual = true,
-                updatedEpochMs = nowMs
-            )
-        }
-    }
-
-    fun onSspRateChanged(raw: String) {
-        val sanitized = CurrencyMath.sanitizeNumericInput(raw, maxFractionDigits = 4)
-        _uiState.update { current ->
-            val updated = current.copy(sspRateText = sanitized)
-            recalculateFromActive(updated)
-        }
-        viewModelScope.launch {
-            prefsRepository.saveSspRate(sanitized)
-        }
-    }
-
-    fun onAmountChanged(currency: CurrencyType, raw: String) {
+    fun onAmountChanged(code: String, raw: String) {
         val sanitized = CurrencyMath.sanitizeNumericInput(raw, maxFractionDigits = 6)
+        var latest: ConverterUiState? = null
         _uiState.update { current ->
-            if (sanitized.isEmpty()) {
+            val next = if (sanitized.isEmpty()) {
                 current.copy(
-                    usdText = "",
-                    sspText = "",
-                    egpText = "",
-                    activeCurrency = currency
+                    amounts = current.activeCodes.associateWith { "" },
+                    activeSourceCode = code
                 )
             } else {
-                val converted = CurrencyMath.convertFrom(
-                    source = currency,
+                val converted = CurrencyMath.convertAll(
+                    sourceCode = code,
                     sourceRawText = sanitized,
-                    egpRateText = current.egpRateText,
-                    sspRateText = current.sspRateText
+                    activeCodes = current.activeCodes,
+                    ratesPerUsd = current.effectiveRatesPerUsd
                 )
                 current.copy(
-                    usdText = converted.usd,
-                    sspText = converted.ssp,
-                    egpText = converted.egp,
-                    activeCurrency = currency
+                    amounts = converted,
+                    activeSourceCode = code
                 )
             }
+            latest = next
+            next
+        }
+        viewModelScope.launch {
+            latest?.let { prefsRepository.saveAmounts(it.amounts, it.activeSourceCode) }
+            onDataSynced()
         }
     }
 
-    fun onAmountFocused(currency: CurrencyType) {
-        _uiState.update { it.copy(activeCurrency = currency) }
+    fun onAmountFocused(code: String) {
+        _uiState.update { it.copy(activeSourceCode = code) }
     }
 
     fun clearAllAmounts() {
-        _uiState.update {
-            it.copy(
-                usdText = "",
-                sspText = "",
-                egpText = "",
-                activeCurrency = null
+        var latest: ConverterUiState? = null
+        _uiState.update { current ->
+            current.copy(
+                amounts = current.activeCodes.associateWith { "" },
+                activeSourceCode = null
+            ).also { latest = it }
+        }
+        viewModelScope.launch {
+            latest?.let { prefsRepository.saveAmounts(it.amounts, null) }
+            onDataSynced()
+        }
+    }
+
+    fun openAddCurrencyDialog() {
+        _uiState.update { it.copy(showAddDialog = true) }
+    }
+
+    fun dismissAddCurrencyDialog() {
+        _uiState.update { it.copy(showAddDialog = false) }
+    }
+
+    fun addCurrency(code: String) {
+        val upper = code.uppercase()
+        val current = _uiState.value
+        if (upper in current.activeCodes) {
+            _uiState.update { it.copy(showAddDialog = false) }
+            return
+        }
+
+        val hasLive = current.liveRatesPerUsd[upper]?.isNotEmpty() == true
+        val assignedMode = current.modes[upper] ?: if (hasLive) RateMode.AUTO else RateMode.MANUAL
+        val updatedCodes = current.activeCodes + upper
+        val updatedModes = current.modes + (upper to assignedMode)
+        val shouldPromptRate = (assignedMode == RateMode.MANUAL && current.manualRatesPerUsd[upper].isNullOrEmpty()) ||
+            (assignedMode == RateMode.AUTO && !hasLive)
+
+        var latest: ConverterUiState? = null
+        _uiState.update { state ->
+            recalculateFromActive(
+                state.copy(
+                    activeCodes = updatedCodes,
+                    modes = updatedModes,
+                    showAddDialog = false,
+                    editingRateCode = if (shouldPromptRate && upper != state.baseCode) upper else null
+                )
+            ).also { latest = it }
+        }
+
+        viewModelScope.launch {
+            prefsRepository.saveActiveCodes(updatedCodes)
+            prefsRepository.saveModes(updatedModes)
+            latest?.let { prefsRepository.saveAmounts(it.amounts, it.activeSourceCode) }
+            onDataSynced()
+        }
+    }
+
+    fun removeCurrency(code: String): Boolean {
+        val current = _uiState.value
+        if (current.activeCodes.size <= 2) return false
+        val index = current.activeCodes.indexOf(code)
+        if (index < 0) return false
+
+        lastRemoved = RemovedCurrencySnapshot(code = code, index = index)
+        val updatedCodes = current.activeCodes.filterNot { it == code }
+        val nextSource = if (current.activeSourceCode == code) null else current.activeSourceCode
+
+        var latest: ConverterUiState? = null
+        _uiState.update { state ->
+            recalculateFromActive(
+                state.copy(
+                    activeCodes = updatedCodes,
+                    activeSourceCode = nextSource,
+                    editingRateCode = if (state.editingRateCode == code) null else state.editingRateCode
+                )
+            ).also { latest = it }
+        }
+
+        viewModelScope.launch {
+            prefsRepository.saveActiveCodes(updatedCodes)
+            latest?.let { prefsRepository.saveAmounts(it.amounts, it.activeSourceCode) }
+            onDataSynced()
+        }
+        return true
+    }
+
+    fun undoLastRemove() {
+        val snapshot = lastRemoved ?: return
+        lastRemoved = null
+        val current = _uiState.value
+        if (snapshot.code in current.activeCodes) return
+
+        val mutable = current.activeCodes.toMutableList()
+        mutable.add(snapshot.index.coerceIn(0, mutable.size), snapshot.code)
+
+        var latest: ConverterUiState? = null
+        _uiState.update { state ->
+            recalculateFromActive(state.copy(activeCodes = mutable)).also { latest = it }
+        }
+        viewModelScope.launch {
+            prefsRepository.saveActiveCodes(mutable)
+            latest?.let { prefsRepository.saveAmounts(it.amounts, it.activeSourceCode) }
+            onDataSynced()
+        }
+    }
+
+    fun openEditRateDialog(code: String) {
+        if (code == _uiState.value.baseCode) return
+        _uiState.update { it.copy(editingRateCode = code) }
+    }
+
+    fun dismissEditRateDialog() {
+        _uiState.update { it.copy(editingRateCode = null) }
+    }
+
+    fun saveRateConfig(code: String, mode: RateMode, enteredRelativeRate: String) {
+        val current = _uiState.value
+        val updatedModes = current.modes + (code to mode)
+        val updatedManualRates = if (mode == RateMode.MANUAL) {
+            val usdRate = CurrencyMath.toUsdRate(
+                baseCode = current.baseCode,
+                enteredRateText = CurrencyMath.sanitizeNumericInput(enteredRelativeRate, maxFractionDigits = 6),
+                ratesPerUsd = current.effectiveRatesPerUsd
             )
+            if (usdRate.isNotEmpty()) {
+                current.manualRatesPerUsd + (code to usdRate)
+            } else {
+                current.manualRatesPerUsd - code
+            }
+        } else {
+            current.manualRatesPerUsd
+        }
+
+        var latest: ConverterUiState? = null
+        _uiState.update { state ->
+            recalculateFromActive(
+                state.copy(
+                    modes = updatedModes,
+                    manualRatesPerUsd = updatedManualRates,
+                    editingRateCode = null
+                )
+            ).also { latest = it }
+        }
+
+        viewModelScope.launch {
+            prefsRepository.saveModes(updatedModes)
+            prefsRepository.saveManualRates(updatedManualRates)
+            latest?.let { prefsRepository.saveAmounts(it.amounts, it.activeSourceCode) }
+            onDataSynced()
         }
     }
 
     private fun recalculateFromActive(state: ConverterUiState): ConverterUiState {
-        val active = state.activeCurrency ?: return state
-        val sourceText = when (active) {
-            CurrencyType.USD -> state.usdText
-            CurrencyType.SSP -> state.sspText
-            CurrencyType.EGP -> state.egpText
+        val activeSource = state.activeSourceCode
+        if (activeSource == null || activeSource !in state.activeCodes) {
+            return state.copy(amounts = state.activeCodes.associateWith { "" })
         }
+        val sourceText = state.amounts[activeSource].orEmpty()
         if (sourceText.isEmpty()) {
-            return state.copy(usdText = "", sspText = "", egpText = "")
+            return state.copy(amounts = state.activeCodes.associateWith { "" })
         }
-        val converted = CurrencyMath.convertFrom(
-            source = active,
+        val converted = CurrencyMath.convertAll(
+            sourceCode = activeSource,
             sourceRawText = sourceText,
-            egpRateText = state.egpRateText,
-            sspRateText = state.sspRateText
+            activeCodes = state.activeCodes,
+            ratesPerUsd = state.effectiveRatesPerUsd
         )
-        return state.copy(
-            usdText = converted.usd,
-            sspText = converted.ssp,
-            egpText = converted.egp
-        )
-    }
-
-    private fun formatTimestamp(epochMs: Long): String {
-        val formatter = SimpleDateFormat("HH:mm", Locale.US)
-        return formatter.format(Date(epochMs))
+        return state.copy(amounts = converted)
     }
 
     class Factory(
         private val rateRepository: ExchangeRateRepository,
-        private val prefsRepository: RatePreferencesRepository
+        private val prefsRepository: RatePreferencesRepository,
+        private val onDataSynced: () -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ConverterViewModel(rateRepository, prefsRepository) as T
+            return ConverterViewModel(rateRepository, prefsRepository, onDataSynced) as T
         }
     }
 }

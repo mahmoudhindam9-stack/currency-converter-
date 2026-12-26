@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.domain.CurrencyMath
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -9,7 +10,6 @@ import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.GET
 import java.math.BigDecimal
-import java.math.RoundingMode
 import java.util.concurrent.TimeUnit
 
 data class OpenErApiResponse(
@@ -33,8 +33,8 @@ interface FallbackExchangeRateService {
     suspend fun getLatestUsdRates(): FawazCurrencyResponse
 }
 
-data class FetchedEgpRate(
-    val rateText: String,
+data class FetchedRatesMap(
+    val ratesPerUsd: Map<String, String>,
     val fetchedAtEpochMs: Long
 )
 
@@ -66,35 +66,32 @@ class ExchangeRateRepository {
             .create(FallbackExchangeRateService::class.java)
     }
 
-    suspend fun fetchUsdToEgpRate(): Result<FetchedEgpRate> = withContext(Dispatchers.IO) {
+    suspend fun fetchAllUsdRates(): Result<FetchedRatesMap> = withContext(Dispatchers.IO) {
         val nowMs = System.currentTimeMillis()
-        // Primary keyless live source
         runCatching {
             val response = primaryService.getLatestUsdRates()
-            val egp = response.rates?.get("EGP")
-                ?: error("EGP rate missing from primary response")
-            require(egp > 0.0 && egp.isFinite()) { "Invalid EGP rate: $egp" }
-            FetchedEgpRate(
-                rateText = formatRate(egp),
-                fetchedAtEpochMs = nowMs
-            )
+            val rawRates = response.rates ?: error("Missing rates map from primary API")
+            val cleaned = normalizeRates(rawRates)
+            require(cleaned.isNotEmpty()) { "Empty rates map from primary API" }
+            FetchedRatesMap(ratesPerUsd = cleaned, fetchedAtEpochMs = nowMs)
         }.recoverCatching {
-            // Fallback keyless CDN source
             val fallback = fallbackService.getLatestUsdRates()
-            val egp = fallback.usd?.get("egp")
-                ?: error("EGP rate missing from fallback response")
-            require(egp > 0.0 && egp.isFinite()) { "Invalid fallback EGP rate: $egp" }
-            FetchedEgpRate(
-                rateText = formatRate(egp),
-                fetchedAtEpochMs = nowMs
-            )
+            val rawRates = fallback.usd ?: error("Missing rates map from fallback API")
+            val cleaned = normalizeRates(rawRates)
+            require(cleaned.isNotEmpty()) { "Empty rates map from fallback API" }
+            FetchedRatesMap(ratesPerUsd = cleaned, fetchedAtEpochMs = nowMs)
         }
     }
 
-    private fun formatRate(value: Double): String {
-        return BigDecimal.valueOf(value)
-            .setScale(2, RoundingMode.HALF_UP)
-            .stripTrailingZeros()
-            .toPlainString()
+    private fun normalizeRates(raw: Map<String, Double>): Map<String, String> {
+        val out = LinkedHashMap<String, String>(raw.size + 1)
+        out["USD"] = "1"
+        for ((key, value) in raw) {
+            if (value > 0.0 && value.isFinite()) {
+                val code = key.uppercase()
+                out[code] = CurrencyMath.formatRate(BigDecimal.valueOf(value), maxScale = 6)
+            }
+        }
+        return out
     }
 }

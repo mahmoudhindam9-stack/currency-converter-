@@ -8,27 +8,11 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 
-enum class CurrencyType {
-    USD,
-    SSP,
-    EGP
-}
-
-data class ConvertedAmounts(
-    val usd: String,
-    val ssp: String,
-    val egp: String
-)
-
 object CurrencyMath {
     private val MATH_CTX = MathContext(24, RoundingMode.HALF_UP)
     private const val MAX_INTEGER_DIGITS = 15
     private const val MAX_FRACTION_DIGITS = 6
 
-    /**
-     * Normalizes Arabic-Indic and Persian digits and decimal separators into ASCII,
-     * keeping only digits and at most one decimal dot.
-     */
     fun sanitizeNumericInput(raw: String, maxFractionDigits: Int = MAX_FRACTION_DIGITS): String {
         val sb = StringBuilder(raw.length)
         var hasDot = false
@@ -40,7 +24,7 @@ object CurrencyMath {
                 in '0'..'9' -> ch
                 in '\u0660'..'\u0669' -> ('0' + (ch - '\u0660'))
                 in '\u06F0'..'\u06F9' -> ('0' + (ch - '\u06F0'))
-                '.', '\u066B' -> '.' // ASCII dot or Arabic decimal separator
+                '.', '\u066B' -> '.'
                 else -> continue
             }
 
@@ -56,7 +40,6 @@ object CurrencyMath {
             } else {
                 if (!hasDot) {
                     if (intDigits < MAX_INTEGER_DIGITS) {
-                        // Collapse redundant leading zeros like "00" -> "0", "05" -> "5"
                         if (sb.length == 1 && sb[0] == '0') {
                             sb[0] = normalized
                         } else {
@@ -87,56 +70,89 @@ object CurrencyMath {
         return if (value >= BigDecimal.ZERO) value else null
     }
 
-    fun convertFrom(
-        source: CurrencyType,
+    /**
+     * Converts an amount from [sourceCode] to all [activeCodes] using USD-anchored rates (`ratePerUsd`).
+     * Each entry in [ratesPerUsd] represents how many units of that currency equal 1 USD.
+     */
+    fun convertAll(
+        sourceCode: String,
         sourceRawText: String,
-        egpRateText: String,
-        sspRateText: String
-    ): ConvertedAmounts {
+        activeCodes: List<String>,
+        ratesPerUsd: Map<String, String>
+    ): Map<String, String> {
         val sanitized = sanitizeNumericInput(sourceRawText)
         if (sanitized.isEmpty()) {
-            return ConvertedAmounts(usd = "", ssp = "", egp = "")
+            return activeCodes.associateWith { "" }
         }
 
         val amount = parseNonNegativeDecimal(sanitized)
-            ?: return when (source) {
-                CurrencyType.USD -> ConvertedAmounts(usd = sanitized, ssp = "", egp = "")
-                CurrencyType.SSP -> ConvertedAmounts(usd = "", ssp = sanitized, egp = "")
-                CurrencyType.EGP -> ConvertedAmounts(usd = "", ssp = "", egp = sanitized)
-            }
-
-        val egpRate = parsePositiveDecimal(egpRateText)
-        val sspRate = parsePositiveDecimal(sspRateText)
+            ?: return activeCodes.associateWith { code -> if (code == sourceCode) sanitized else "" }
 
         if (amount.compareTo(BigDecimal.ZERO) == 0) {
-            return ConvertedAmounts(
-                usd = if (source == CurrencyType.USD) sanitized else "0",
-                ssp = if (source == CurrencyType.SSP) sanitized else if (sspRate != null || source == CurrencyType.USD) "0" else "",
-                egp = if (source == CurrencyType.EGP) sanitized else if (egpRate != null) "0" else ""
-            )
+            return activeCodes.associateWith { code ->
+                if (code == sourceCode) sanitized
+                else if (parsePositiveDecimal(ratesPerUsd[code].orEmpty()) != null) "0"
+                else ""
+            }
         }
 
-        val usdAmount: BigDecimal? = when (source) {
-            CurrencyType.USD -> amount
-            CurrencyType.EGP -> egpRate?.let { amount.divide(it, MATH_CTX) }
-            CurrencyType.SSP -> sspRate?.let { amount.divide(it, MATH_CTX) }
-        }
-
-        val sspAmount: BigDecimal? = when (source) {
-            CurrencyType.SSP -> amount
-            else -> if (usdAmount != null && sspRate != null) usdAmount.multiply(sspRate, MATH_CTX) else null
-        }
-
-        val egpAmount: BigDecimal? = when (source) {
-            CurrencyType.EGP -> amount
-            else -> if (usdAmount != null && egpRate != null) usdAmount.multiply(egpRate, MATH_CTX) else null
-        }
-
-        return ConvertedAmounts(
-            usd = if (source == CurrencyType.USD) sanitized else usdAmount?.let(::formatConverted).orEmpty(),
-            ssp = if (source == CurrencyType.SSP) sanitized else sspAmount?.let(::formatConverted).orEmpty(),
-            egp = if (source == CurrencyType.EGP) sanitized else egpAmount?.let(::formatConverted).orEmpty()
+        val sourceRatePerUsd = parsePositiveDecimal(
+            if (sourceCode == "USD") "1" else ratesPerUsd[sourceCode].orEmpty()
         )
+
+        val usdAmount: BigDecimal? = sourceRatePerUsd?.let { rate ->
+            if (sourceCode == "USD") amount else amount.divide(rate, MATH_CTX)
+        }
+
+        return activeCodes.associateWith { code ->
+            if (code == sourceCode) {
+                sanitized
+            } else {
+                val targetRate = parsePositiveDecimal(
+                    if (code == "USD") "1" else ratesPerUsd[code].orEmpty()
+                )
+                if (usdAmount != null && targetRate != null) {
+                    val result = if (code == "USD") usdAmount else usdAmount.multiply(targetRate, MATH_CTX)
+                    formatConverted(result)
+                } else {
+                    ""
+                }
+            }
+        }
+    }
+
+    /**
+     * Computes how many units of [targetCode] equal 1 unit of [baseCode] using USD-anchored rates.
+     */
+    fun relativeRate(
+        baseCode: String,
+        targetCode: String,
+        ratesPerUsd: Map<String, String>
+    ): String {
+        if (targetCode == baseCode) return "1"
+        val baseRate = parsePositiveDecimal(
+            if (baseCode == "USD") "1" else ratesPerUsd[baseCode].orEmpty()
+        ) ?: return ""
+        val targetRate = parsePositiveDecimal(
+            if (targetCode == "USD") "1" else ratesPerUsd[targetCode].orEmpty()
+        ) ?: return ""
+        return formatRate(targetRate.divide(baseRate, MATH_CTX))
+    }
+
+    /**
+     * Converts a user-entered rate expressed as "1 [baseCode] = [enteredRate] [targetCode]"
+     * back into a USD-anchored rate ("1 USD = X [targetCode]").
+     */
+    fun toUsdRate(
+        baseCode: String,
+        enteredRateText: String,
+        ratesPerUsd: Map<String, String>
+    ): String {
+        val entered = parsePositiveDecimal(enteredRateText) ?: return ""
+        val baseRatePerUsd = parsePositiveDecimal(
+            if (baseCode == "USD") "1" else ratesPerUsd[baseCode].orEmpty()
+        ) ?: return ""
+        return formatRate(entered.multiply(baseRatePerUsd, MATH_CTX), maxScale = 6)
     }
 
     fun formatConverted(value: BigDecimal): String {
@@ -146,6 +162,17 @@ object CurrencyMath {
             absVal >= BigDecimal("0.01") -> 3
             absVal > BigDecimal.ZERO -> 4
             else -> 0
+        }
+        val rounded = value.setScale(scale, RoundingMode.HALF_UP).stripTrailingZeros()
+        return if (rounded.compareTo(BigDecimal.ZERO) == 0) "0" else rounded.toPlainString()
+    }
+
+    fun formatRate(value: BigDecimal, maxScale: Int = 4): String {
+        val absVal = value.abs()
+        val scale = when {
+            absVal >= BigDecimal("100") -> minOf(2, maxScale)
+            absVal >= BigDecimal.ONE -> minOf(4, maxScale)
+            else -> minOf(6, maxScale)
         }
         val rounded = value.setScale(scale, RoundingMode.HALF_UP).stripTrailingZeros()
         return if (rounded.compareTo(BigDecimal.ZERO) == 0) "0" else rounded.toPlainString()
@@ -175,9 +202,6 @@ object CurrencyMath {
     }
 }
 
-/**
- * Adds thousand separators (commas) visually while preserving raw decimal text and exact cursor mapping.
- */
 class ThousandSeparatorVisualTransformation : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val original = text.text

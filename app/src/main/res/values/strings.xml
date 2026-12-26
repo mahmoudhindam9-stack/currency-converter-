@@ -1,33 +1,26 @@
 <resources>
-    <string name="app_name">محوّل العملات</string>
-    <string name="rate_usd_egp_label">دولار ← مصري</string>
-    <string name="rate_usd_ssp_label">دولار ← ج. سوداني</string>
-    <string name="rate_badge_auto">تلقائي</string>
-    <string name="rate_badge_manual">يدوي</string>
-    <string name="rate_badge_saved">ثابت</string>
-    <string name="rate_placeholder_enter">أدخل السعر</string>
-    <string name="rate_prefix">1 USD =</string>
-    <string name="status_updating">جاري تحديث سعر المصرف…</string>
-    <string name="status_auto_updated">تحديث تلقائي • %1$s</string>
-    <string name="status_manual_override">تعديل يدوي • اضغط التحديث للاستعادة</string>
-    <string name="status_offline_fallback">تعذر التحديث • تم استخدام آخر سعر محفوظ</string>
-    <string name="status_offline_default">لا يوجد اتصال • أدخل سعر المصري يدويًا</string>
-    <string name="action_refresh_rate">تحديث سعر الدولار مقابل الجنيه المصري</string>
-    <string name="action_clear_all">مسح</string>
-    <string name="action_clear_all_desc">مسح جميع المبالغ</string>
-    <string name="action_copy_amount">نسخ المبلغ</string>
-    <string name="action_clear_field">مسح الخانة</string>
-    <string name="currency_usd_name">دولار أمريكي</string>
-    <string name="currency_usd_code">USD</string>
-    <string name="currency_usd_symbol">$</string>
-    <string name="currency_ssp_name">جنيه جنوب سوداني</string>
-    <string name="currency_ssp_code">SSP</string>
-    <string name="currency_ssp_symbol">SSP</string>
-    <string name="currency_egp_name">جنيه مصري</string>
-    <string name="currency_egp_code">EGP</string>
-    <string name="currency_egp_symbol">ج.م</string>
-    <string name="hint_enter_ssp_rate">أدخل معامل الجنيه الجنوب سوداني بالأعلى</string>
-    <string name="hint_enter_egp_rate">أدخل معامل الجنيه المصري بالأعلى</string>
-    <string name="copied_snackbar">تم نسخ %1$s</string>
+    <string name="app_name">FX Converter</string>
+    <string name="badge_auto">AUTO</string>
+    <string name="badge_manual">MANUAL</string>
+    <string name="badge_base">BASE</string>
+    <string name="action_add">Add</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_remove">Remove</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_undo">Undo</string>
+    <string name="dialog_add_currency_title">Add Currency</string>
+    <string name="dialog_search_hint">Search code or name</string>
+    <string name="dialog_rate_title">%1$s Rate</string>
+    <string name="dialog_rate_prefix">1 %1$s =</string>
+    <string name="dialog_rate_input_hint">0.00</string>
+    <string name="dialog_no_results">No matches</string>
+    <string name="dialog_no_live_rate">Unavailable</string>
+    <string name="copied_snackbar">Copied %1$s</string>
+    <string name="removed_snackbar">Removed %1$s</string>
+    <string name="action_done">Done</string>
+    <string name="label_opacity">Opacity</string>
     <string name="zero_placeholder">0</string>
 </resources>
