@@ -1,3 +1,4 @@
+# Android build pipeline: unit tests, installable APK and GitHub Release.
 name: Build and publish Android APK
 
 on:
